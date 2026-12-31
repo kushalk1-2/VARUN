@@ -60,21 +60,29 @@ function toast() {}
 function msg(text) { elements["#reply"].textContent=text; }
 class SpeechSynthesisUtterance { constructor(text) { this.text=text; } }
 class Recognition {
-  constructor() { this.starts=0; this.stops=0; this.aborts=0; recognitions.push(this); }
+  static rejectPhrases=false;
+  constructor() { this.starts=0; this.stops=0; this.aborts=0; this._phrases=[]; this.rejectPhrases=Recognition.rejectPhrases; this.unspokenPunctuation=false; recognitions.push(this); }
+  get phrases() { return this._phrases; }
+  set phrases(value) { if(this.rejectPhrases)throw new Error("phrases not supported");this._phrases=value; }
   start() { this.starts++; this.onstart?.(); }
   stop() { this.stops++; }
   abort() { this.aborts++; }
 }
+class SpeechRecognitionPhrase { constructor(phrase,boost) { this.phrase=phrase; this.boost=boost; } }
 const availableVoices=[
   {name:"Natural English Voice",lang:"en-US",voiceURI:"online-natural",localService:false},
   {name:"English India Local",lang:"en-IN",voiceURI:"local-india",localService:true},
 ];
-const synth={speaking:false,pending:false,handlers:{},pause(){calls.push("pause");},resume(){calls.push("resume");},cancel(){calls.push("cancel");},speak(utterance){spoken.push(utterance);calls.push("speak:"+utterance.text);utterance.onstart?.();},getVoices(){return availableVoices;},addEventListener(name,callback){this.handlers[name]=callback;}};
-const window={speechSynthesis:synth,SpeechSynthesisUtterance,SpeechRecognition:Recognition};
+const synth={speaking:false,pending:false,paused:false,handlers:{},pause(){this.paused=true;calls.push("pause");},resume(){this.paused=false;calls.push("resume");},cancel(){calls.push("cancel");},speak(utterance){spoken.push(utterance);calls.push("speak:"+utterance.text);utterance.onstart?.();},getVoices(){return availableVoices;},addEventListener(name,callback){this.handlers[name]=callback;}};
+const window={speechSynthesis:synth,SpeechSynthesisUtterance,SpeechRecognition:Recognition,SpeechRecognitionPhrase};
 const document={documentElement:{lang:"en"},hidden:false,handlers:{},createElement:tag=>new FakeElement(tag),addEventListener(name,callback){this.handlers[name]=callback;}};
 const store=new Map();
 const localStorage={getItem:key=>store.get(key)||null,setItem:(key,value)=>store.set(key,value)};
 const fetch=async(url,options)=>{fetchCalls.push([url,options]);return{ok:true,json:async()=>url==="/api/command"?{results:["short reply"]}:{cleared:true}};};
+const nativeSetTimeout=setTimeout,nativeClearTimeout=clearTimeout,conversationTimers=[];
+globalThis.setTimeout=(callback,delay,...args)=>{if(delay===3500){const timer={kind:"conversation",callback,args,active:true};conversationTimers.push(timer);return timer;}return nativeSetTimeout(callback,delay,...args);};
+globalThis.clearTimeout=timer=>{if(timer&&timer.kind==="conversation")timer.active=false;else nativeClearTimeout(timer);};
+function flushConversationSilence(){const timer=[...conversationTimers].reverse().find(item=>item.active);assert.ok(timer,"a 3.5 second silence timer should be armed");timer.active=false;timer.callback(...timer.args);}
 '''
 
     def test_module_javascript_parses_and_chat_uses_plain_text(self):
@@ -84,6 +92,8 @@ const fetch=async(url,options)=>{fetchCalls.push([url,options]);return{ok:true,j
         self.assertNotIn("innerHTML", self.voice_code)
         self.assertIn('recognition.lang="en-IN"', self.voice_code)
         self.assertNotIn('id="mic"', self.html)
+        self.assertIn('@media(min-width:900px){#dock{left:16px;right:auto;transform:none;', self.html)
+        self.assertIn('#chat-log{height:clamp(76px,13vh,120px)}', self.html)
 
     def test_voice_selection_is_remembered_and_online_routes_are_labelled(self):
         checks = '''
@@ -110,6 +120,88 @@ assert.equal($("#voice-stop").hidden,true);
         result = self.run_node(self.browser_harness() + self.voice_code + checks)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_orb_pulse_responds_to_word_boundaries_and_settles_at_speech_end(self):
+        checks = '''
+speakReply("word boundary pulse");
+await new Promise(resolve=>setTimeout(resolve,100));
+const utterance=spoken.at(-1),now=performance.now();
+assert.equal(orbVoiceMotionActive,true);
+utterance.onboundary({name:"word",charIndex:0});
+assert.equal(orbVoiceBoundarySeen,true);
+assert.ok(orbVoicePulse>0);
+const activeLevel=updateOrbSpeechMotion(.016,now+16);
+assert.ok(activeLevel>0);
+utterance.onend();
+assert.equal(orbVoiceMotionActive,false);
+const settlingLevel=updateOrbSpeechMotion(.05,now+66);
+assert.ok(settlingLevel<activeLevel,"the motion eases back to rest after speech");
+'''
+        result = self.run_node(self.browser_harness() + self.voice_code + checks)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_orb_uses_fallback_rhythm_and_settles_when_muted_or_stopped(self):
+        checks = '''
+speakReply("fallback rhythm");
+await new Promise(resolve=>setTimeout(resolve,100));
+assert.equal(orbVoiceMotionActive,true);
+assert.equal(orbVoiceBoundarySeen,false);
+const now=performance.now(),activeLevel=updateOrbSpeechMotion(.08,now+80);
+assert.ok(activeLevel>.5,"fallback beat visibly expands the orb without word boundaries");
+$("#voice-mute").handlers.click();
+assert.equal(orbVoiceMotionActive,false,"muting settles the orb");
+const mutedLevel=updateOrbSpeechMotion(.2,now+280);
+assert.ok(mutedLevel<activeLevel);
+$("#voice-mute").handlers.click();
+assert.equal(orbVoiceMotionActive,true,"resuming speech restarts the motion");
+$("#voice-stop").handlers.click();
+assert.equal(orbVoiceMotionActive,false,"stopping speech settles the orb");
+'''
+        result = self.run_node(self.browser_harness() + self.voice_code + checks)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("core.scale.setScalar(1+voiceMotion*.2)", self.module)
+        self.assertNotIn("target=.035+orbVoicePulse", self.voice_code)
+        self.assertIn("voiceMotion*(i===1?3.1:-2.4)", self.module)
+        self.assertIn("orbVoiceFallbackWords=words.map", self.voice_code)
+        self.assertNotIn("Math.sin(orbVoicePhase)", self.voice_code)
+
+    def test_orb_fallback_pulses_follow_word_timing_instead_of_a_steady_beat(self):
+        checks = '''
+speakReply("short, much longer sentence.");
+await new Promise(resolve=>setTimeout(resolve,100));
+assert.equal(orbVoiceFallbackWords.length,4);
+const now=performance.now();
+const firstBeat=updateOrbSpeechMotion(.08,now+80);
+const betweenWords=updateOrbSpeechMotion(.12,now+200);
+assert.ok(betweenWords<firstBeat,"the orb relaxes between word pulses");
+const secondBeat=updateOrbSpeechMotion(.016,orbVoiceFallbackWords[1]);
+assert.ok(secondBeat>betweenWords,"the next word time triggers another pulse");
+spoken.at(-1).onend();
+assert.equal(orbVoiceFallbackWords.length,0,"speech end clears fallback beats");
+'''
+        result = self.run_node(self.browser_harness() + self.voice_code + checks)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_speech_ripple_moves_outer_points_and_restores_the_base_shape(self):
+        checks = '''
+const base=new Float32Array([1,0,0,0,1,0,-1,0,0]);
+const attribute={array:base.slice(),needsUpdate:false};
+const beatPhase=Math.PI*2/1.9;
+applySpeechRipple(base,attribute,beatPhase,.8);
+assert.equal(attribute.needsUpdate,true);
+assert.ok(Math.hypot(attribute.array[0]-base[0],attribute.array[1]-base[1],attribute.array[2]-base[2])>.035,"the wavefront visibly moves outer points");
+const firstDisplacement=Math.hypot(attribute.array[0]-base[0],attribute.array[1]-base[1],attribute.array[2]-base[2]);
+const secondDisplacement=Math.hypot(attribute.array[3]-base[3],attribute.array[4]-base[4],attribute.array[5]-base[5]);
+assert.ok(Math.abs(firstDisplacement-secondDisplacement)>.0001,"particles at the same radius do not move in lockstep");
+for(let i=0;i<base.length;i++)assert.ok(Math.abs(attribute.array[i]-base[i])<.1,"the ripple stays small enough to preserve the shape");
+applySpeechRipple(base,attribute,beatPhase,0);
+assert.deepEqual(Array.from(attribute.array),Array.from(base),"zero motion restores the exact shape");
+assert.ok(attribute.needsUpdate);
+'''
+        result = self.run_node(self.browser_harness() + self.voice_code + checks)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("applySpeechRipple(basePositions,geo.attributes.position", self.module)
+        self.assertIn("applySpeechRipple(graphEdgeBase,graphEdges.geometry.attributes.position", self.module)
+
     def test_conversation_shows_live_words_waits_for_speech_and_honors_stop_phrase(self):
         checks = '''
 $("#conversation").handlers.click();
@@ -117,6 +209,10 @@ assert.equal(conversationMode,true);
 assert.equal(recognitions.length,1);
 assert.equal(recognitions[0].starts,1);
 assert.equal(recognitions[0].lang,"en-IN");
+assert.equal(recognitions[0].continuous,true);
+assert.equal(recognitions[0].unspokenPunctuation,true);
+assert.ok(recognitions[0].phrases.some(item=>item.phrase==="VARUN"));
+assert.equal(recognitions[0].maxAlternatives,1);
 const first=recognitions[0];
 const interim=[{transcript:"Hello Varun"}];interim.isFinal=false;
 first.onresult({results:[interim]});
@@ -124,6 +220,8 @@ assert.equal($("#chat-log").children[0].textContent,"Hello Varun");
 assert.equal($("#cmd").value,"Hello Varun");
 const final=[{transcript:"Hello VARUN"}];final.isFinal=true;
 first.onresult({results:[final]});
+assert.equal(fetchCalls.filter(x=>x[0]==="/api/command").length,0,"wait for 3.5 seconds of silence");
+flushConversationSilence();
 assert.equal(first.stops,1);
 assert.equal(conversationWaitingForSpeech,true);
 assert.equal($("#chat-log").children.filter(x=>x.className.includes("user")).length,1);
@@ -138,6 +236,118 @@ recognitions[1].onresult({results:[stop]});
 assert.equal(conversationMode,false);
 assert.equal(recognitions[1].aborts,1);
 assert.equal(fetchCalls.filter(x=>x[0]==="/api/command").length,1,"stop phrase is never sent");
+'''
+        result = self.run_node(self.browser_harness() + self.voice_code + checks)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_talk_starts_when_browser_rejects_optional_context_phrases(self):
+        checks = '''
+Recognition.rejectPhrases=true;
+$("#conversation").handlers.click();
+assert.equal(conversationMode,true);
+assert.equal(recognitions.length,1);
+assert.equal(recognitions[0].starts,1,"optional phrases must not prevent recognition from starting");
+assert.equal(activeRecognition,recognitions[0]);
+assert.match($("#mic-state").textContent,/MIC ON/);
+stopConversation(null);
+'''
+        result = self.run_node(self.browser_harness() + self.voice_code + checks)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_recognition_hints_include_recent_words_from_the_current_turn(self):
+        checks = '''
+const recognition=new Recognition();
+configureRecognition(recognition,"The camera gesture tracking still jumps around the interface.");
+const hints=recognition.phrases.map(item=>item.phrase.toLowerCase());
+assert.equal(recognition.maxAlternatives,1,"keep the browser's normal single best result");
+assert.ok(hints.includes("varun"));
+assert.ok(hints.includes("camera"));
+assert.ok(hints.includes("gesture"));
+assert.ok(hints.includes("tracking"));
+assert.ok(hints.length<=24,"keep contextual hints bounded");
+'''
+        result = self.run_node(self.browser_harness() + self.voice_code + checks)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_talk_retries_without_context_phrases_when_service_rejects_them(self):
+        checks = '''
+$("#conversation").handlers.click();
+const first=recognitions[0];
+assert.equal(first._varunPhraseHints,true);
+first.onerror({error:"phrases-not-supported"});
+assert.equal(conversationMode,true,"unsupported optional hints do not stop Talk");
+assert.match($("#mic-state").textContent,/RETRYING WITHOUT PHRASE HINTS/);
+await new Promise(resolve=>setTimeout(resolve,10));
+assert.equal(recognitions.length,2,"recognition retries without optional phrases");
+const retry=recognitions[1];
+assert.equal(retry.starts,1);
+assert.equal(retry._varunPhraseHints,false);
+first.onend();
+assert.equal(recognitions.length,2,"the failed recognizer end event does not start a duplicate retry");
+const final=[{transcript:"Can you hear me?"}];final.isFinal=true;
+retry.onresult({results:[final]});
+flushConversationSilence();
+assert.equal(JSON.parse(fetchCalls[0][1].body).command,"Can you hear me?");
+stopConversation(null);
+'''
+        result = self.run_node(self.browser_harness() + self.voice_code + checks)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_conversation_waits_for_quiet_and_new_speech_resets_the_timer(self):
+        checks = '''
+$("#conversation").handlers.click();
+const rec=recognitions[0],first=[{transcript:"first part"}];first.isFinal=false;
+rec.onresult({results:[first]});
+const oldTimer=conversationTimers.at(-1);
+const second=[{transcript:"first part, more words"}];second.isFinal=true;
+rec.onresult({results:[second]});
+assert.equal(oldTimer.active,false,"new speech resets the quiet timer");
+assert.equal(fetchCalls.filter(call=>call[0]==="/api/command").length,0);
+flushConversationSilence();
+assert.equal(fetchCalls.filter(call=>call[0]==="/api/command").length,1);
+assert.equal(JSON.parse(fetchCalls[0][1].body).command,"First part, more words.");
+'''
+        result = self.run_node(self.browser_harness() + self.voice_code + checks)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_spoken_transcript_cleanup_adds_clear_capitalization_and_punctuation(self):
+        checks = '''
+assert.equal(cleanRecognizedText("yeah can you check that"),"Yeah, can you check that?");
+assert.equal(cleanRecognizedText("what I mean is the orb moves weird"),"What I mean is the orb moves weird.");
+assert.equal(cleanRecognizedText("wow this looks great"),"Wow, this looks great!");
+assert.equal(cleanRecognizedText("hello, VARUN?"),"Hello, VARUN?");
+'''
+        result = self.run_node(self.browser_harness() + self.voice_code + checks)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_user_can_correct_live_transcript_before_it_is_sent(self):
+        checks = '''
+$("#conversation").handlers.click();
+const heard=[{transcript:"can you check the file"}];heard.isFinal=true;
+recognitions[0].onresult({results:[heard]});
+$("#cmd").value="Could you check the project file?";
+flushConversationSilence();
+assert.equal(JSON.parse(fetchCalls[0][1].body).command,"Could you check the project file?");
+assert.equal($("#chat-log").children[0].textContent,"Could you check the project file?");
+'''
+        result = self.run_node(self.browser_harness() + self.voice_code + checks)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_conversation_restarts_early_ended_recognition_and_keeps_heard_words(self):
+        checks = '''
+$("#conversation").handlers.click();
+const first=recognitions[0],heard=[{transcript:"keep the words"}];heard.isFinal=false;
+first.onresult({results:[heard]});
+first.onend();
+assert.equal(conversationTurnText,"keep the words");
+await new Promise(resolve=>setTimeout(resolve,300));
+assert.equal(recognitions.length,2,"recognition restarts after Chrome ends it");
+assert.equal(recognitions[1].continuous,true);
+assert.equal($("#cmd").value,"keep the words");
+const next=[{transcript:"and add this"}];next.isFinal=true;
+recognitions[1].onresult({results:[next]});
+flushConversationSilence();
+assert.equal(JSON.parse(fetchCalls[0][1].body).command,"Keep the words and add this.");
 '''
         result = self.run_node(self.browser_harness() + self.voice_code + checks)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -167,8 +377,10 @@ assert.equal(fetchCalls.length,0);
 const final=[{transcript:"Okay VARUN stop listening to the music"}];final.isFinal=true;
 rec.onresult({results:[final]});
 assert.equal(conversationMode,true,"a different final sentence overrides the interim candidate");
+assert.equal(fetchCalls.filter(call=>call[0]==="/api/command").length,0,"the command waits for silence");
+flushConversationSilence();
 assert.equal(fetchCalls.filter(call=>call[0]==="/api/command").length,1);
-assert.equal(JSON.parse(fetchCalls[0][1].body).command,"Okay VARUN stop listening to the music");
+assert.equal(JSON.parse(fetchCalls[0][1].body).command,"Okay, VARUN stop listening to the music.");
 '''
         result = self.run_node(self.browser_harness() + self.voice_code + checks)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -224,6 +436,7 @@ assert.equal(headphonesMode,false);
 assert.equal($("#headphones-mode").checked,false);
 $("#conversation").handlers.click();
 const first=recognitions[0],final=[{transcript:"tell me a joke"}];final.isFinal=true;first.onresult({results:[final]});
+flushConversationSilence();
 await new Promise(resolve=>setTimeout(resolve,100));
 assert.equal(speechActive,true);
 assert.equal(recognitions.length,1,"default mode keeps mic off while VARUN speaks");
@@ -269,6 +482,7 @@ stopSpeaking();
         checks = '''
 $("#conversation").handlers.click();
 const rec=recognitions[0], final=[{transcript:"Say hello"}];final.isFinal=true;rec.onresult({results:[final]});
+flushConversationSilence();
 await new Promise(resolve=>setTimeout(resolve,100));
 $("#voice-mute").handlers.click();
 assert.equal(muted,true);
@@ -302,6 +516,7 @@ assert.equal(fetchCalls.at(-1)[0],"/api/chat/clear");
 $("#conversation").handlers.click();
 const rec=recognitions[0],final=[{transcript:"say hello"}];final.isFinal=true;
 rec.onresult({results:[final]});
+flushConversationSilence();
 await new Promise(resolve=>setTimeout(resolve,100));
 assert.equal(speechActive,true);
 const utterance=spoken.at(-1),cancelCount=calls.filter(item=>item==="cancel").length;
@@ -320,6 +535,7 @@ assert.equal(recognitions.length,1,"discarded speech cannot reopen the mic");
 $("#conversation").handlers.click();
 const rec=recognitions[0],final=[{transcript:"say hello"}];final.isFinal=true;
 rec.onresult({results:[final]});
+flushConversationSilence();
 await new Promise(resolve=>setTimeout(resolve,100));
 assert.equal($("#voice-stop").hidden,false);
 const utterance=spoken.at(-1);
