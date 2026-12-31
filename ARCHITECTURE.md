@@ -5,7 +5,7 @@ main.py -> brain/coordinator.py -> Codex CLI, placeholder Antigravity and Claude
 main.py -> monitor/system_monitor.py -> CPU, RAM and system-drive storage via psutil
 
 ## V4 local interface
-Run python varun_v4_server.py from the repository root. The server binds to
+Double-click `Start VARUN.bat` to locate the installed Python interpreter, start the server in a visible console, and open the local interface. The batch file uses the current user's Python registry entry (no account path is embedded) and opens an existing server instead of starting a duplicate. You can also run `python varun_v4_server.py` from the repository root. The server binds to
 127.0.0.1:8765 and serves only interface/varun_brain_v4.html and these routes:
 
 - GET /api/stats calls monitor.system_monitor.get_system_stats() and adapts its values for the interface.

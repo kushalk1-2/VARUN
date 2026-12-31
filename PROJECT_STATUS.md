@@ -5,6 +5,7 @@
 - Text menu and activity log in data/activity.log
 - System monitoring in monitor/system_monitor.py using psutil
 - V4 browser interface integrated at interface/varun_brain_v4.html
+- One-click Windows launcher starts the local server and opens the interface
 - Local V4 server serves only the interface page and approved API routes
 - SQLite memory stored under data/varun_memory.sqlite3
 - Interface command box calls brain/coordinator.py; Codex uses the standalone Codex CLI with RAM-only short-term chat, while Antigravity and Claude remain placeholders
@@ -21,6 +22,6 @@
 - Clear chat uses the existing Host, Origin and JSON protections
 
 ## Next
-- Test the integrated interface, command box and gesture modes on the user's Windows laptop
+- Add natural voice conversation
 - Connect Antigravity and Claude behind the Coordinator's existing interface
 - Continue permission manager, emergency stop and voice work
