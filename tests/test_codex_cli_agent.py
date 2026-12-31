@@ -24,9 +24,10 @@ class CodexCliAgentTests(unittest.TestCase):
             self.assertEqual(CodexCliAgent().run("hello"), "reply only")
         args, kwargs = run.call_args
         self.assertEqual(args[0][0], r"C:\tools\codex.exe")
-        self.assertEqual(args[0][1:3], ["exec", "--sandbox"])
+        self.assertEqual(args[0][1:3], ["exec", "--effort"])
         self.assertIn("read-only", args[0])
         self.assertIn('approval_policy="never"', args[0])
+        self.assertEqual(args[0][args[0].index("--effort") + 1], "medium")
         self.assertEqual(args[0][-1], "-")
         self.assertIn("Do not introduce yourself", kwargs["input"])
         self.assertIn("unless the user asks who or what you are", kwargs["input"])

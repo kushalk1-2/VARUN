@@ -12,6 +12,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from brain.action_allowlist import AllowedActions
 from brain import Coordinator
 from monitor.system_monitor import get_system_stats
 
@@ -28,6 +29,13 @@ AGENTS = ("Codex", "Antigravity", "Claude")
 MEMORY_KINDS = ("detail", "file", "task")
 
 coordinator = Coordinator()
+allowed_actions = AllowedActions()
+
+
+def log_action_event(event, status, label=""):
+    logger = getattr(coordinator, "logger", None)
+    if logger:
+        logger.info("local_action event=%s status=%s label=%s", event, status, label)
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -168,7 +176,8 @@ class Handler(SimpleHTTPRequestHandler):
         if not self._host_ok():
             self._send_json(403, {"error": "Host is not allowed."})
             return
-        if path not in ("/api/memories", "/api/command", "/api/chat/clear"):
+        if path not in ("/api/memories", "/api/command", "/api/chat/clear",
+                        "/api/actions/confirm", "/api/actions/cancel"):
             self.send_error(404, "Not found.")
             return
         if not self._api_request_ok(require_origin=True):
@@ -187,6 +196,10 @@ class Handler(SimpleHTTPRequestHandler):
             self._post_memory(data)
         elif path == "/api/command":
             self._post_command(data)
+        elif path == "/api/actions/confirm":
+            self._post_action_confirm(data)
+        elif path == "/api/actions/cancel":
+            self._post_action_cancel(data)
         else:
             self._post_clear_chat()
 
@@ -238,7 +251,19 @@ class Handler(SimpleHTTPRequestHandler):
 
     def _post_clear_chat(self):
         coordinator.clear_chat()
+        allowed_actions.clear_pending()
         self._send_json(200, {"cleared": True})
+
+    def _post_action_confirm(self, data):
+        result = allowed_actions.confirm(data.get("id"))
+        log_action_event("confirm", result["status"])
+        status = 200 if result["status"] == "opened" else 400
+        self._send_json(status, result)
+
+    def _post_action_cancel(self, data):
+        cancelled = allowed_actions.cancel(data.get("id"))
+        log_action_event("cancel", "cancelled" if cancelled else "expired")
+        self._send_json(200, {"cancelled": cancelled})
 
     def _post_command(self, data):
         command = data.get("command")
@@ -246,6 +271,18 @@ class Handler(SimpleHTTPRequestHandler):
         agent = data.get("agent", "Codex")
         if not isinstance(command, str) or not command.strip() or len(command) > 2000:
             self._send_json(400, {"error": "Command must be 1 to 2000 characters."})
+            return
+        action = allowed_actions.request(command.strip())
+        if action is not None:
+            log_action_event("request", action["status"], action.get("label", ""))
+            if action["status"] == "confirm":
+                self._send_json(200, {
+                    "mode": "local-action",
+                    "results": [f"Ready to open {action['label']}. Confirm to continue."],
+                    "action": {"id": action["id"], "label": action["label"]},
+                })
+            else:
+                self._send_json(200, {"mode": "local-action", "results": [action["message"]]})
             return
         if mode not in ("individual", "team", "review"):
             self._send_json(400, {"error": "Command mode is invalid."})

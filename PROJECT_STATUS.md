@@ -14,6 +14,8 @@
 - Local V4 server serves only the interface page and approved API routes
 - SQLite memory stored under data/varun_memory.sqlite3
 - Interface command box calls brain/coordinator.py; Codex uses the standalone Codex CLI with RAM-only short-term chat, while Antigravity and Claude remain placeholders
+- Direct typed or voice requests to open one of the fixed app/site entries show a Confirm/Cancel card. Confirm uses a short-lived one-use server token; unlisted targets are blocked, unavailable apps are reported, and coordinator reply text cannot trigger launches
+- Codex requests now set reasoning effort to Medium while retaining the read-only sandbox, approval policy, empty temporary working directory, stdin-only prompt and `shell=False`
 - Memory Brain particle shape uses two lobes and procedural surface folds
 
 ## Verified
@@ -25,7 +27,8 @@
 - Standalone Codex CLI launches with shell=False and returns a live reply through Coordinator.individual
 - Chat history is limited to six exchanges and 6,000 characters, clears on server restart or Clear chat, and excludes saved SQLite memories
 - Clear chat uses the existing Host, Origin and JSON protections
-- Browser-script tests cover desktop chat layout, continuous recognition, restart with transcript retention, the resettable 3.5-second quiet timer, transcript corrections, capitalization and punctuation cleanup, optional recognition punctuation and bounded current-turn context hints, conversation sequencing, live and final stop phrases, interim/final precedence, no-post stop commands, hidden-page interruption guards, orb/Esc interruption, Headphones mode, mute gating, Clear chat, voice choice, word-boundary and word-timed fallback pulses, varied particle motion, ripple return to the original shape, settling on mute/stop/end, and the 30-second timeout; real microphone and audio output still need an interactive Chrome check
+- App/site action confirmation and cancellation endpoints use the same Host, Origin and JSON protections; action requests cannot launch until a valid confirmation token is used
+- Tests cover fixed app/site targets, one-use confirmation, cancellation/expiry, no-shell app launch, action-route protections, rejection of unlisted targets, Codex-output isolation, Medium effort, desktop chat layout, continuous recognition, transcript retention/correction, punctuation cleanup, conversation sequencing, speech controls, and speech-synced orb/particle motion; actual microphone/audio and confirmed Windows launches still need interactive checks
 - Optional phrase and punctuation settings are guarded; if the speech service rejects contextual phrases at start with `phrases-not-supported`, Talk retries the same session without those hints
 
 ## Next

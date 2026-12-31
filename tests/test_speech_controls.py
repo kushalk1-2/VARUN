@@ -78,7 +78,8 @@ const window={speechSynthesis:synth,SpeechSynthesisUtterance,SpeechRecognition:R
 const document={documentElement:{lang:"en"},hidden:false,handlers:{},createElement:tag=>new FakeElement(tag),addEventListener(name,callback){this.handlers[name]=callback;}};
 const store=new Map();
 const localStorage={getItem:key=>store.get(key)||null,setItem:(key,value)=>store.set(key,value)};
-const fetch=async(url,options)=>{fetchCalls.push([url,options]);return{ok:true,json:async()=>url==="/api/command"?{results:["short reply"]}:{cleared:true}};};
+let nextCommandResult={results:["short reply"]},nextConfirmResult={status:"opened",message:"Opened VS Code."};
+const fetch=async(url,options)=>{fetchCalls.push([url,options]);return{ok:true,json:async()=>url==="/api/command"?nextCommandResult:url==="/api/actions/confirm"?nextConfirmResult:url==="/api/actions/cancel"?{cancelled:true}:{cleared:true}};};
 const nativeSetTimeout=setTimeout,nativeClearTimeout=clearTimeout,conversationTimers=[];
 globalThis.setTimeout=(callback,delay,...args)=>{if(delay===3500){const timer={kind:"conversation",callback,args,active:true};conversationTimers.push(timer);return timer;}return nativeSetTimeout(callback,delay,...args);};
 globalThis.clearTimeout=timer=>{if(timer&&timer.kind==="conversation")timer.active=false;else nativeClearTimeout(timer);};
@@ -94,6 +95,19 @@ function flushConversationSilence(){const timer=[...conversationTimers].reverse(
         self.assertNotIn('id="mic"', self.html)
         self.assertIn('@media(min-width:900px){#dock{left:16px;right:auto;transform:none;', self.html)
         self.assertIn('#chat-log{height:clamp(76px,13vh,120px)}', self.html)
+
+    def test_action_confirmation_card_posts_only_its_pending_id_after_click(self):
+        checks = '''
+const card=addPendingActionCard({id:"random-confirm-token",label:"VS Code"},chatGeneration,null,speechGeneration);
+assert.equal(card.children[0].textContent,"Open VS Code?");
+assert.equal(fetchCalls.length,0,"rendering the card must not launch or confirm anything");
+await card.children[1].handlers.click();
+assert.equal(fetchCalls[0][0],"/api/actions/confirm");
+assert.deepEqual(JSON.parse(fetchCalls[0][1].body),{id:"random-confirm-token"});
+assert.equal(card.children[0].textContent,"Opened VS Code.");
+'''
+        result = self.run_node(self.browser_harness() + self.voice_code + checks)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_voice_selection_is_remembered_and_online_routes_are_labelled(self):
         checks = '''

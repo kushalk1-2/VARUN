@@ -129,6 +129,7 @@ class CodexCliAgent:
                 with tempfile.TemporaryDirectory(prefix="varun-codex-") as empty_dir:
                     command = [
                         executable, "exec",
+                        "--effort", "medium",
                         "--sandbox", "read-only",
                         "--config", 'approval_policy="never"',
                         "--skip-git-repo-check",

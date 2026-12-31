@@ -36,6 +36,9 @@ class FakeHandler:
     _api_request_ok = Handler._api_request_ok
     _read_json = Handler._read_json
     _post_clear_chat = Handler._post_clear_chat
+    _post_command = Handler._post_command
+    _post_action_confirm = Handler._post_action_confirm
+    _post_action_cancel = Handler._post_action_cancel
 
     def _send_json(self, status, value):
         self.sent = (status, value)
@@ -82,10 +85,70 @@ class ChatClearRouteTests(unittest.TestCase):
         clear.assert_not_called()
 
         valid = FakeHandler()
-        with patch.object(SERVER.coordinator, "clear_chat") as clear:
+        with patch.object(SERVER.coordinator, "clear_chat") as clear, \
+             patch.object(SERVER.allowed_actions, "clear_pending") as clear_actions:
             Handler.do_POST(valid)
         clear.assert_called_once_with()
+        clear_actions.assert_called_once_with()
         self.assertEqual(valid.sent, (200, {"cleared": True}))
+
+
+class ActionRouteTests(unittest.TestCase):
+    def test_action_confirmation_route_uses_host_origin_and_json_guards(self):
+        wrong_host = FakeHandler(path="/api/actions/confirm", headers={
+            "Host": "evil.example", "Origin": "http://127.0.0.1:8765",
+            "Content-Type": "application/json", "Content-Length": "13",
+        }, body=b'{"id":"safe"}')
+        wrong_origin = FakeHandler(path="/api/actions/confirm", headers={
+            "Host": "127.0.0.1:8765", "Origin": "http://evil.example",
+            "Content-Type": "application/json", "Content-Length": "13",
+        }, body=b'{"id":"safe"}')
+        non_json = FakeHandler(path="/api/actions/confirm", headers={
+            "Host": "127.0.0.1:8765", "Origin": "http://127.0.0.1:8765",
+            "Content-Type": "text/plain", "Content-Length": "13",
+        }, body=b'{"id":"safe"}')
+        with patch.object(SERVER.allowed_actions, "confirm") as confirm:
+            Handler.do_POST(wrong_host)
+            Handler.do_POST(wrong_origin)
+            Handler.do_POST(non_json)
+        self.assertEqual(wrong_host.sent[0], 403)
+        self.assertEqual(wrong_origin.sent[0], 403)
+        self.assertEqual(non_json.sent[0], 415)
+        confirm.assert_not_called()
+
+        valid_body = b'{"id":"safe"}'
+        valid = FakeHandler(path="/api/actions/confirm", body=valid_body)
+        valid.headers["Content-Length"] = str(len(valid_body))
+        with patch.object(SERVER.allowed_actions, "confirm", return_value={
+            "status": "opened", "message": "Opened Google."
+        }) as confirm:
+            Handler.do_POST(valid)
+        confirm.assert_called_once_with("safe")
+        self.assertEqual(valid.sent, (200, {"status": "opened", "message": "Opened Google."}))
+
+    def test_user_open_request_returns_confirmation_without_calling_coordinator(self):
+        body = b'{"command":"open Google","mode":"individual","agent":"Codex"}'
+        handler = FakeHandler(path="/api/command", body=body)
+        handler.headers["Content-Length"] = str(len(body))
+        pending = {"status": "confirm", "id": "one-use", "label": "Google"}
+        with patch.object(SERVER.allowed_actions, "request", return_value=pending), \
+             patch.object(SERVER.coordinator, "individual") as individual:
+            Handler.do_POST(handler)
+        self.assertEqual(handler.sent[0], 200)
+        self.assertEqual(handler.sent[1]["action"], {"id": "one-use", "label": "Google"})
+        individual.assert_not_called()
+
+    def test_codex_output_never_creates_or_confirms_an_action(self):
+        body = b'{"command":"what is a browser?","mode":"individual","agent":"Codex"}'
+        handler = FakeHandler(path="/api/command", body=body)
+        handler.headers["Content-Length"] = str(len(body))
+        with patch.object(SERVER.allowed_actions, "request", return_value=None) as request, \
+             patch.object(SERVER.allowed_actions, "confirm") as confirm, \
+             patch.object(SERVER.coordinator, "individual", return_value=["I will open YouTube now."]):
+            Handler.do_POST(handler)
+        request.assert_called_once_with("what is a browser?")
+        confirm.assert_not_called()
+        self.assertEqual(handler.sent[1]["results"], ["I will open YouTube now."])
 
 
 if __name__ == "__main__":
