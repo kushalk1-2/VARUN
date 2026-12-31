@@ -1,7 +1,7 @@
 """Local-only VARUN V4 web bridge.
 
 Serves the allowlisted interface, telemetry, local SQLite memory, and the
-existing placeholder Coordinator. It never exposes arbitrary project files.
+Coordinator's in-RAM short-term chat. It never exposes arbitrary project files.
 """
 import json
 import os
@@ -168,7 +168,7 @@ class Handler(SimpleHTTPRequestHandler):
         if not self._host_ok():
             self._send_json(403, {"error": "Host is not allowed."})
             return
-        if path not in ("/api/memories", "/api/command"):
+        if path not in ("/api/memories", "/api/command", "/api/chat/clear"):
             self.send_error(404, "Not found.")
             return
         if not self._api_request_ok(require_origin=True):
@@ -185,8 +185,10 @@ class Handler(SimpleHTTPRequestHandler):
 
         if path == "/api/memories":
             self._post_memory(data)
-        else:
+        elif path == "/api/command":
             self._post_command(data)
+        else:
+            self._post_clear_chat()
 
     def _post_memory(self, data):
         title = data.get("title")
@@ -233,6 +235,10 @@ class Handler(SimpleHTTPRequestHandler):
             self._send_json(201, {"items": self._all_memories()})
         except Exception as error:
             self._send_json(500, {"error": str(error)})
+
+    def _post_clear_chat(self):
+        coordinator.clear_chat()
+        self._send_json(200, {"cleared": True})
 
     def _post_command(self, data):
         command = data.get("command")

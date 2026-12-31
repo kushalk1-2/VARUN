@@ -1,5 +1,6 @@
 """Dispatch tasks to the available VARUN agents."""
 import logging
+from collections import deque
 import os
 from pathlib import Path
 import shutil
@@ -36,12 +37,44 @@ class CodexCliAgent:
     """Run the standalone Codex CLI with read-only access in an empty folder."""
 
     TIMEOUT_SECONDS = 120
+    MAX_HISTORY_EXCHANGES = 6
+    MAX_HISTORY_CHARS = 6000
     IDENTITY_INSTRUCTION = (
         "You are VARUN, the user's personal assistant. Call yourself VARUN. "
         "Be friendly and brief. Never claim to have done something you haven't. "
         "If asked what powers you, say Codex."
     )
     _request_lock = threading.Lock()
+
+    def __init__(self):
+        self._history = deque()
+        self._history_lock = threading.Lock()
+        self._history_generation = 0
+
+    @staticmethod
+    def _exchange_text(exchange):
+        user_message, reply = exchange
+        return f"User: {user_message}\nVARUN: {reply}\n"
+
+    def _remember_success(self, task, reply):
+        # Bound a single exchange before storing it, then evict the oldest
+        # exchanges until both the six-exchange and total-character limits hold.
+        user_message = task
+        prefix = "User: \nVARUN: \n"
+        user_budget = max(0, self.MAX_HISTORY_CHARS - len(prefix))
+        user_message = user_message[:user_budget]
+        reply_budget = max(0, self.MAX_HISTORY_CHARS - len(self._exchange_text((user_message, ""))))
+        exchange = (user_message, reply[:reply_budget])
+        self._history.append(exchange)
+        while (len(self._history) > self.MAX_HISTORY_EXCHANGES or
+               sum(len(self._exchange_text(item)) for item in self._history) > self.MAX_HISTORY_CHARS):
+            self._history.popleft()
+
+    def clear_history(self):
+        """Clear RAM conversation history, even if a CLI request is in flight."""
+        with self._history_lock:
+            self._history_generation += 1
+            self._history.clear()
 
     def _find_cli(self):
         candidates = [shutil.which("codex")]
@@ -72,8 +105,19 @@ class CodexCliAgent:
 
         try:
             # The lock is class-wide so multiple Coordinator instances cannot
-            # launch simultaneous Codex processes.
+            # launch simultaneous Codex processes. Snapshot history only after
+            # acquiring it, so a request queued behind Clear starts fresh.
             with self._request_lock:
+                with self._history_lock:
+                    generation = self._history_generation
+                    previous = tuple(self._history)
+                history_text = "".join(self._exchange_text(item) for item in previous)
+                if history_text:
+                    history_text = f"\n\nRecent conversation for context:\n{history_text}"
+                prompt = (
+                    f"{self.IDENTITY_INSTRUCTION}{history_text}\n\n"
+                    f"Current user message:\n{task}"
+                )
                 with tempfile.TemporaryDirectory(prefix="varun-codex-") as empty_dir:
                     command = [
                         executable, "exec",
@@ -89,7 +133,7 @@ class CodexCliAgent:
                     ]
                     completed = subprocess.run(
                         command,
-                        input=f"{self.IDENTITY_INSTRUCTION}\n\nUser message:\n{task}",
+                        input=prompt,
                         cwd=empty_dir,
                         capture_output=True,
                         text=True,
@@ -119,6 +163,9 @@ class CodexCliAgent:
         reply = completed.stdout.strip()
         if not reply:
             return "Codex returned an empty reply. Please try again."
+        with self._history_lock:
+            if generation == self._history_generation:
+                self._remember_success(task, reply)
         return reply
 
 
@@ -131,23 +178,27 @@ class Coordinator:
         }
         self.logger = make_logger()
 
+    def clear_chat(self):
+        """Clear the Codex conversation kept in this server process's RAM."""
+        self.agents["Codex"].clear_history()
+
     def individual(self, agent_name, task):
         """One agent does the task."""
         self._check(task, agent_name)
-        self.logger.info("individual | %s | %s", agent_name, task)
+        self.logger.info("individual | %s | %d chars", agent_name, len(task))
         return [self.agents[agent_name].run(task)]
 
     def team(self, task):
         """Every agent gets the task, each with its own part."""
         self._check(task)
-        self.logger.info("team | %s", task)
+        self.logger.info("team | %d chars", len(task))
         parts = {"Codex": "Write code for", "Antigravity": "Test", "Claude": "Plan and check"}
         return [self.agents[name].run(f"{part}: {task}") for name, part in parts.items()]
 
     def review(self, author, task):
         """The two agents that did not write the work review it."""
         self._check(task, author)
-        self.logger.info("review | author %s | %s", author, task)
+        self.logger.info("review | author %s | %d chars", author, len(task))
         return [agent.run(f"Review {author}'s work: {task}")
                 for name, agent in self.agents.items() if name != author]
 

@@ -4,7 +4,7 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from brain.coordinator import CodexCliAgent, Coordinator, PlaceholderAgent
 
@@ -32,7 +32,7 @@ class CodexCliAgentTests(unittest.TestCase):
         self.assertIn("Be friendly and brief", kwargs["input"])
         self.assertIn("Never claim to have done something you haven't", kwargs["input"])
         self.assertIn("If asked what powers you, say Codex", kwargs["input"])
-        self.assertTrue(kwargs["input"].endswith("User message:\nhello"))
+        self.assertTrue(kwargs["input"].endswith("Current user message:\nhello"))
         self.assertEqual(kwargs["cwd"], args[0][args[0].index("--cd") + 1])
         self.assertEqual(empty_during_run, [])
         self.assertFalse(kwargs["shell"])
@@ -88,6 +88,104 @@ class CodexCliAgentTests(unittest.TestCase):
                 results = list(pool.map(lambda _: CodexCliAgent().run("hello"), range(2)))
         self.assertEqual(results, ["ok", "ok"])
         self.assertEqual(maximum, 1)
+
+    def test_recent_conversation_is_included_and_saved_memories_are_not(self):
+        replies = iter(("first reply", "second reply"))
+        calls = []
+
+        def fake_run(*args, **kwargs):
+            calls.append(kwargs["input"])
+            return SimpleNamespace(returncode=0, stdout=next(replies), stderr="")
+
+        agent = CodexCliAgent()
+        with patch("brain.coordinator.shutil.which", return_value=r"C:\tools\codex.exe"), \
+             patch("brain.coordinator.os.path.isfile", return_value=True), \
+             patch("brain.coordinator.subprocess.run", side_effect=fake_run):
+            agent.run("first user message")
+            agent.run("second user message")
+
+        self.assertIn("User: first user message", calls[1])
+        self.assertIn("VARUN: first reply", calls[1])
+        self.assertIn("Current user message:\nsecond user message", calls[1])
+        self.assertNotIn("saved SQLite memory secret", calls[1])
+
+    def test_history_keeps_six_exchanges_with_a_total_character_cap(self):
+        agent = CodexCliAgent()
+        for index in range(8):
+            agent._remember_success(f"user {index}", f"reply {index}")
+        self.assertEqual(len(agent._history), 6)
+        joined = "".join(agent._exchange_text(item) for item in agent._history)
+        self.assertNotIn("user 1\n", joined)
+        self.assertIn("user 2", joined)
+        self.assertIn("user 7", joined)
+
+        agent.clear_history()
+        agent._remember_success("latest question", "R" * 10000)
+        bounded = "".join(agent._exchange_text(item) for item in agent._history)
+        self.assertLessEqual(len(bounded), agent.MAX_HISTORY_CHARS)
+        self.assertEqual(len(agent._history), 1)
+
+    def test_failed_request_is_not_added_to_history(self):
+        calls = []
+        outcomes = iter((
+            SimpleNamespace(returncode=1, stdout="", stderr="provider failed"),
+            SimpleNamespace(returncode=0, stdout="recovered", stderr=""),
+        ))
+
+        def fake_run(*args, **kwargs):
+            calls.append(kwargs["input"])
+            return next(outcomes)
+
+        agent = CodexCliAgent()
+        with patch("brain.coordinator.shutil.which", return_value=r"C:\tools\codex.exe"), \
+             patch("brain.coordinator.os.path.isfile", return_value=True), \
+             patch("brain.coordinator.subprocess.run", side_effect=fake_run):
+            self.assertIn("could not complete", agent.run("failed task"))
+            self.assertEqual(agent.run("next task"), "recovered")
+
+        self.assertNotIn("failed task", calls[1])
+        self.assertNotIn("provider failed", calls[1])
+        self.assertIn("next task", "".join(agent._exchange_text(item) for item in agent._history))
+
+    def test_clear_during_request_prevents_late_reply_from_repopulating_history(self):
+        started = threading.Event()
+        release = threading.Event()
+        calls = []
+
+        def fake_run(*args, **kwargs):
+            calls.append(kwargs["input"])
+            if len(calls) == 1:
+                started.set()
+                self.assertTrue(release.wait(timeout=3))
+                return SimpleNamespace(returncode=0, stdout="late reply", stderr="")
+            return SimpleNamespace(returncode=0, stdout="fresh reply", stderr="")
+
+        agent = CodexCliAgent()
+        with patch("brain.coordinator.shutil.which", return_value=r"C:\tools\codex.exe"), \
+             patch("brain.coordinator.os.path.isfile", return_value=True), \
+             patch("brain.coordinator.subprocess.run", side_effect=fake_run):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pending = pool.submit(agent.run, "request before clear")
+                self.assertTrue(started.wait(timeout=3))
+                agent.clear_history()
+                release.set()
+                self.assertEqual(pending.result(timeout=3), "late reply")
+                self.assertEqual(list(agent._history), [])
+                self.assertEqual(agent.run("request after clear"), "fresh reply")
+
+        self.assertNotIn("request before clear", calls[1])
+        self.assertNotIn("late reply", calls[1])
+        self.assertIn("request after clear", calls[1])
+
+    def test_activity_log_records_metadata_without_message_text(self):
+        logger = Mock()
+        with patch("brain.coordinator.make_logger", return_value=logger):
+            coordinator = Coordinator()
+        coordinator.agents["Codex"] = PlaceholderAgent("Codex")
+        coordinator.individual("Codex", "private conversation text")
+        logged = " ".join(str(value) for value in logger.info.call_args.args)
+        self.assertIn("individual | %s | %d chars", logged)
+        self.assertNotIn("private conversation text", logged)
 
     def test_other_agents_remain_placeholders(self):
         with patch("brain.coordinator.make_logger"):

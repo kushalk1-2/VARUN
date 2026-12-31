@@ -7,7 +7,7 @@
 - V4 browser interface integrated at interface/varun_brain_v4.html
 - Local V4 server serves only the interface page and approved API routes
 - SQLite memory stored under data/varun_memory.sqlite3
-- Interface command box calls brain/coordinator.py; Codex uses the standalone Codex CLI when available, while Antigravity and Claude remain placeholders
+- Interface command box calls brain/coordinator.py; Codex uses the standalone Codex CLI with RAM-only short-term chat, while Antigravity and Claude remain placeholders
 - Memory Brain particle shape uses two lobes and procedural surface folds
 
 ## Verified
@@ -17,6 +17,8 @@
 - Root URL serves the V4 page
 - Integrated HTML JavaScript parses and the brain particle generator returns finite bilateral points
 - Standalone Codex CLI launches with shell=False and returns a live reply through Coordinator.individual
+- Chat history is limited to six exchanges and 6,000 characters, clears on server restart or Clear chat, and excludes saved SQLite memories
+- Clear chat uses the existing Host, Origin and JSON protections
 
 ## Next
 - Test the integrated interface, command box and gesture modes on the user's Windows laptop
