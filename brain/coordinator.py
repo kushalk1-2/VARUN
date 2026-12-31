@@ -36,6 +36,11 @@ class CodexCliAgent:
     """Run the standalone Codex CLI with read-only access in an empty folder."""
 
     TIMEOUT_SECONDS = 120
+    IDENTITY_INSTRUCTION = (
+        "You are VARUN, the user's personal assistant. Call yourself VARUN. "
+        "Be friendly and brief. Never claim to have done something you haven't. "
+        "If asked what powers you, say Codex."
+    )
     _request_lock = threading.Lock()
 
     def _find_cli(self):
@@ -84,7 +89,7 @@ class CodexCliAgent:
                     ]
                     completed = subprocess.run(
                         command,
-                        input=task,
+                        input=f"{self.IDENTITY_INSTRUCTION}\n\nUser message:\n{task}",
                         cwd=empty_dir,
                         capture_output=True,
                         text=True,
