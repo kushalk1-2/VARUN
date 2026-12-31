@@ -6,6 +6,7 @@
 - System monitoring in monitor/system_monitor.py using psutil
 - V4 browser interface integrated at interface/varun_brain_v4.html
 - One-click Windows launcher starts the local server and opens the interface
+- Interface includes user-triggered Chrome speech recognition and browser speech output controls; Mute pauses/resumes and replies received while muted queue until unmuted
 - Local V4 server serves only the interface page and approved API routes
 - SQLite memory stored under data/varun_memory.sqlite3
 - Interface command box calls brain/coordinator.py; Codex uses the standalone Codex CLI with RAM-only short-term chat, while Antigravity and Claude remain placeholders
@@ -22,6 +23,6 @@
 - Clear chat uses the existing Host, Origin and JSON protections
 
 ## Next
-- Add natural voice conversation
+- Test microphone permissions and voice playback in Chrome on the user's laptop
 - Connect Antigravity and Claude behind the Coordinator's existing interface
 - Continue permission manager, emergency stop and voice work
