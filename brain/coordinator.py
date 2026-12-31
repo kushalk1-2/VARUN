@@ -1,6 +1,11 @@
-"""Sends tasks to agents. The agents are placeholders: no real AI is connected yet."""
+"""Dispatch tasks to the available VARUN agents."""
 import logging
+import os
 from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import threading
 
 LOG_FILE = Path(__file__).resolve().parent.parent / "data" / "activity.log"
 
@@ -27,9 +32,98 @@ class PlaceholderAgent:
         return f"[PLACEHOLDER] {self.name} received: {task}"
 
 
+class CodexCliAgent:
+    """Run the standalone Codex CLI with read-only access in an empty folder."""
+
+    TIMEOUT_SECONDS = 120
+    _request_lock = threading.Lock()
+
+    def _find_cli(self):
+        candidates = [shutil.which("codex")]
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            candidates.append(os.path.join(
+                local_app_data, "Programs", "OpenAI", "Codex", "bin", "codex.exe"
+            ))
+
+        for executable in candidates:
+            if not executable or not os.path.isfile(executable):
+                continue
+            normalized = os.path.normcase(os.path.realpath(executable))
+            # The app-bundled CLI is not the standalone PATH installation.
+            # Skip it and continue to the explicit per-user install location.
+            if "\\windowsapps\\openai.codex_" in normalized:
+                continue
+            return executable
+        return None
+
+    def run(self, task):
+        executable = self._find_cli()
+        if not executable:
+            return (
+                "Codex CLI is unavailable. Install the standalone `codex` command "
+                "on PATH; VARUN did not use the Codex app-bundled copy."
+            )
+
+        try:
+            # The lock is class-wide so multiple Coordinator instances cannot
+            # launch simultaneous Codex processes.
+            with self._request_lock:
+                with tempfile.TemporaryDirectory(prefix="varun-codex-") as empty_dir:
+                    command = [
+                        executable, "exec",
+                        "--sandbox", "read-only",
+                        "--config", 'approval_policy="never"',
+                        "--skip-git-repo-check",
+                        "--cd", empty_dir,
+                        "--ephemeral",
+                        "--no-read-memories",
+                        "--ignore-user-config",
+                        "--color", "never",
+                        "-",
+                    ]
+                    completed = subprocess.run(
+                        command,
+                        input=task,
+                        cwd=empty_dir,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=self.TIMEOUT_SECONDS,
+                        shell=False,
+                        check=False,
+                    )
+        except subprocess.TimeoutExpired:
+            return "Codex did not respond within 120 seconds. Please try again."
+        except OSError:
+            return "VARUN could not start the Codex CLI. Check that it is installed and on PATH."
+
+        if completed.returncode != 0:
+            diagnostic = f"{completed.stdout}\n{completed.stderr}".lower()
+            if any(term in diagnostic for term in (
+                "usage limit", "rate limit", "quota", "too many requests", "429"
+            )):
+                return "Codex usage limit reached. Please try again later."
+            if any(term in diagnostic for term in (
+                "not logged in", "authentication", "unauthorized", "sign in"
+            )):
+                return "Codex is not authenticated. Sign in to the standalone Codex CLI and try again."
+            return "Codex could not complete the request. Check the CLI setup and try again."
+
+        reply = completed.stdout.strip()
+        if not reply:
+            return "Codex returned an empty reply. Please try again."
+        return reply
+
+
 class Coordinator:
     def __init__(self):
-        self.agents = {name: PlaceholderAgent(name) for name in ("Codex", "Antigravity", "Claude")}
+        self.agents = {
+            "Codex": CodexCliAgent(),
+            "Antigravity": PlaceholderAgent("Antigravity"),
+            "Claude": PlaceholderAgent("Claude"),
+        }
         self.logger = make_logger()
 
     def individual(self, agent_name, task):

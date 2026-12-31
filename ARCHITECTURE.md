@@ -1,7 +1,7 @@
 # VARUN architecture
 
 ## Desktop foundation
-main.py -> brain/coordinator.py -> placeholder Codex, Antigravity and Claude agents
+main.py -> brain/coordinator.py -> Codex CLI, placeholder Antigravity and Claude agents
 main.py -> monitor/system_monitor.py -> CPU, RAM and system-drive storage via psutil
 
 ## V4 local interface
@@ -15,4 +15,4 @@ Run python varun_v4_server.py from the repository root. The server binds to
 
 The API checks the exact local Host, rejects cross-origin and cross-site API requests, and accepts POST bodies only as JSON. No CORS access is granted. The page is marked same-origin and cannot be framed. The static route allowlist prevents the server from serving other project files; HEAD is limited to the interface page.
 
-The Coordinator still uses placeholder agents. The command box does not call external AI services.
+The Coordinator runs Codex through the standalone `codex` executable found on PATH, falling back to `%LOCALAPPDATA%/Programs/OpenAI/Codex/bin/codex.exe`. It passes the command through stdin with `shell=False`, uses a temporary empty working directory, read-only sandboxing and `approval_policy="never"`, and permits one Codex process at a time. Requests time out after 120 seconds. The Codex app-bundled WindowsApps executable is deliberately ignored. Antigravity and Claude remain placeholders. The V4 server's Host, Origin, JSON and static-file protections are unchanged.
